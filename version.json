@@ -1,11 +1,11 @@
 {
   "ui_version": "2026-11-26.1",
   "ui_url": "https://raw.githubusercontent.com/EricKOR1/dashboard/main/index.html",
-  "app_version": "1.5.26",
+  "app_version": "1.5.28",
   "app_url": "https://github.com/EricKOR1/dashboard/releases/latest/download/MyDashboard.zip",
   "page_url": "https://github.com/EricKOR1/dashboard/releases",
   "notes": "프로그램을 켰을 때 가끔 위젯 없이 빈 화면만 보이던 문제를 고쳤어요. 한 번 더블클릭으로 바로 켜지게 했고(이미 켜지는 중이면 그 창을 기다렸다가 앞으로), 창을 닫으면 프로그램이 바로 완전히 꺼져요. 업데이트 파일은 늘 새로 받아요.",
   "ui_sha256": "7ad9c695d1c3229542e243fbfac2607546558c027c8a887352992cac97b9980e",
   "ai_relay": "https://script.google.com/macros/s/AKfycbyMowwC0FkVsS_gi2-n6tRhKQNBRfhoNrLh1ZOxPQwUWGRvtZtJ1I7S_3iDNcH5Q5Dz/exec",
-  "app_sha256": "a86e651eb46635862fd1adce3ea64cbf4215ee72e70c964eea0d47887e0f2aa3"
+  "app_sha256": "82f34091bcf6511fe2c7d45260a642160579af05155fc7d2771b5af1c6e464f2"
 }
