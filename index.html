@@ -5004,10 +5004,14 @@ function _stable(v){ if(Array.isArray(v)) return v.map(_stable);
 function _h(str){ let h=0x811c9dc5; for(let i=0;i<str.length;i++){ h^=str.charCodeAt(i); h=Math.imul(h,0x01000193); }
   return (h>>>0).toString(36)+"."+str.length.toString(36); }
 /* 내용 서명: 배치·임시 데이터·동기화 표시와, 컴퓨터마다 다른 값(폴더 경로, 엑셀 파일 위치)은 뺀다 */
+/* 보는 상태(검색어·탭·고른 날짜·넘긴 달·급식 날짜·사전 종류)는 컴퓨터마다 따로 — 맞추지 않음
+   (맞추면 다른 컴퓨터나 예전 클라우드 값이 내 검색을 예전 검색으로 되돌림) */
+const VIEW_KEYS=["tab","sel","moff","selSetOn","offset","showDone","mode"];
+function _stripView(c){ const x=Object.assign({},c); VIEW_KEYS.forEach(k=>delete x[k]); return x; }
 function _cSig(w){
   const o={};
   Object.keys(w).forEach(k=>{ if(k==="layout"||k==="layoutMax"||k==="lays"||k==="sync"||k.charAt(0)==="_") return; o[k]=w[k]; });
-  if(o.config&&typeof o.config==="object"){ const c=Object.assign({},o.config);
+  if(o.config&&typeof o.config==="object"){ const c=_stripView(o.config);
     if(w.type==="files") delete c.items;
     if(SYNC_XL_TYPES.has(w.type)) delete c.file;
     o.config=c; }
@@ -5020,6 +5024,7 @@ function syncPayload(){
   (state.widgets||[]).filter(isShared).sort(byScreenPos).forEach(w=>{      /* 보이는 순서대로 (폰·새 컴퓨터가 이 순서로 보여 줌) */
     const o={}; Object.keys(w).forEach(k=>{ if(k.charAt(0)!=="_"&&k!=="layout"&&k!=="layoutMax"&&k!=="lays") o[k]=w[k]; });   /* 위치·크기는 컴퓨터마다 따로 */
     o.sync=true;
+    if(o.config&&typeof o.config==="object") o.config=_stripView(o.config);   /* 보는 상태는 올리지 않음 */
     if(w.type==="files"&&o.config){ o.config=Object.assign({},o.config); delete o.config.items; }   /* 폴더 경로는 올리지 않음 */
     ws.push(o); ids.add(w.id); });
   const sk=_skipW(), localIds=new Set((state.widgets||[]).map(x=>x.id));
@@ -5160,7 +5165,9 @@ function applySynced(res, remote, baseNew, excelChanged, carryW){
   const list=res.plan.map(({w:n,local})=>{
     if(local) n.sync=false;
     const o=prev.get(n.id);
-    if(o && o!==n){ ["layout","layoutMax","lays"].forEach(k=>{ if(o[k]) n[k]=o[k]; }); }   /* 위치·크기는 이 컴퓨터 것 그대로 */
+    if(o && o!==n){ ["layout","layoutMax","lays"].forEach(k=>{ if(o[k]) n[k]=o[k]; });   /* 위치·크기는 이 컴퓨터 것 그대로 */
+      if(o.type===n.type && o.config && typeof o.config==="object"){ n.config=_stripView(n.config&&typeof n.config==="object"?n.config:{});   /* 검색어·탭 등도 이 컴퓨터 것 그대로 */
+        VIEW_KEYS.forEach(k=>{ if(k in o.config) n.config[k]=o.config[k]; }); } }
     if(xc.has(n.id)){                                    /* 다른 컴퓨터가 엑셀 파일을 바꿈 → 새로 받은 파일로 다시 읽기 */
       const rw=remote.widgets.find(x=>x.id===n.id);
       if(rw&&rw.config&&rw.config.file) n.config=Object.assign({}, n.config, {file:rw.config.file, fileName:rw.config.fileName||n.config.fileName});
@@ -6250,9 +6257,9 @@ function showUpdateBar(r){
   setTimeout(()=>bar.classList.add("on"), 60);
 }
 
-const APP_VER="2026-11-26.1";
+const APP_VER="2026-12-16.1";
 /* 업데이트 안내 문구: 배포할 때 release_check.py 가 이 줄을 읽어 version.json 의 notes 로 넣음 (고칠 때마다 함께 바꿀 것) */
-const RELEASE_NOTES="프로그램을 켰을 때 가끔 위젯 없이 빈 화면만 보이던 문제를 고쳤어요. 한 번 더블클릭으로 바로 켜지게 했고(이미 켜지는 중이면 그 창을 기다렸다가 앞으로), 창을 닫으면 프로그램이 바로 완전히 꺼져요. 업데이트 파일은 늘 새로 받아요.";
+const RELEASE_NOTES="시간표 등 위젯에서 새로 검색해도 예전 검색 내용으로 돌아가던 문제를 고쳤어요. 검색어·탭·고른 날짜처럼 '보는 상태'는 이제 컴퓨터마다 따로 기억하고, 다른 컴퓨터와 맞추지 않아요.";
 let _palTab="basic";
 function buildPalette(){ const p=$("#palette"); p.innerHTML=""; const vt=$("#verTag");
   if(vt){ vt.textContent=`화면 ${APP_VER} · 위젯 ${Object.keys(WIDGETS).length}개`; vt.title="눌러서 새 버전 확인"; vt.style.cursor="pointer"; vt.onclick=()=>checkUpdate(true);
