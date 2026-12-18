@@ -1965,6 +1965,14 @@
   .todo .ttabs button{flex:1; padding:7px 0; font-size:12.5px; font-weight:700; border:1px solid var(--border); background:var(--card); color:var(--muted); border-radius:10px; cursor:pointer; transition:background .13s, color .13s, border-color .13s;}
   .todo .ttabs button.on{background:var(--accent); color:var(--accent-ink); border-color:var(--accent);}
   .todo .t-add{margin-bottom:4px;}
+  .todo .tmemo{font-size:11.5px; font-weight:400; color:var(--muted); line-height:1.45; margin-top:2px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden;}
+  .todo .trec{display:block; margin:10px auto 2px; padding:4px 10px; border:none; background:none; font-size:11.5px; color:var(--faint); cursor:pointer; border-radius:8px;} .todo .trec:hover{color:var(--accent); background:var(--accent-soft);}
+  .rc-sheet{width:min(620px,100%);} .rc-list{max-height:52vh; overflow:auto; border:1px solid var(--border); border-radius:12px; padding:2px 10px; margin:10px 0;}
+  .rc-row{display:flex; align-items:flex-start; gap:10px; padding:8px 0; border-top:1px solid var(--border); cursor:pointer; font-size:13px; line-height:1.5;} .rc-row:first-child{border-top:none;}
+  .rc-row input{flex:none; width:17px; height:17px; margin-top:2px; accent-color:var(--accent);}
+  .rc-row .rc-d{flex:none; min-width:64px; font-weight:600; color:var(--accent);} .rc-row .rc-t{flex:1; min-width:0; word-break:break-all;}
+  .rc-row .rc-s{display:block; font-size:11px; color:var(--faint);} .rc-row.done .rc-t{text-decoration:line-through; color:var(--muted);}
+  .rc-st{font-size:12.5px; color:var(--muted);} .rc-act{display:flex; gap:8px; align-items:center; flex-wrap:wrap;} .rc-act .mini{height:34px; padding:0 14px;}
   .todo .t-add input[type=date]{font-size:12.5px; padding:8px 8px;}
   .todo .tw{flex:1; min-width:0; display:flex; align-items:center; gap:8px;}
   .todo .tdate{flex:none; font-size:12.5px; font-weight:800; color:var(--accent-2); background:var(--accent-soft); padding:4px 9px; border-radius:8px; cursor:pointer; transition:filter .12s; white-space:nowrap;}
@@ -2716,6 +2724,60 @@ function todoTextDate(text){
 }
 /* 글자에 날짜가 있으면 그 날짜로 (날짜표를 직접 눌러 바꾼 항목은 그대로) */
 function todoApplyTextDate(it){ if(!it||it.manualDate) return false; const d=todoTextDate(it.text); if(d&&d!==it.date){ it.date=d; return true; } return false; }
+/* ===== 할 일 보관함: 화면에 나온 할 일을 이 컴퓨터에 따로 적어 둠 → 동기화 등으로 사라져도 '사라진 할 일 찾기'로 되살림 ===== */
+const TODO_ARCH="dash.todoArchive";
+function todoArchive(w){ try{
+  const a=JSON.parse(localStorage.getItem(TODO_ARCH)||"{}"), now=Date.now(); let ch=false;
+  (w.config.items||[]).forEach(it=>{ if(!it||it.id==null||!it.text) return; const id=String(it.id), o=a[id], js=JSON.stringify(it);
+    if(!o||o.j!==js||now-o.t>3600000){ a[id]={j:js, t:now, wt:w.title||""}; ch=true; } });
+  if(!ch) return; let ks=Object.keys(a); if(ks.length>800){ ks.sort((x,y)=>a[y].t-a[x].t).slice(800).forEach(k=>delete a[k]); }
+  localStorage.setItem(TODO_ARCH, JSON.stringify(a)); }catch(e){} }
+async function todoRecoverOpen(b,w){
+  let sc=$("#rcScrim");
+  if(!sc){ sc=el("div","scrim"); sc.id="rcScrim";
+    sc.innerHTML=`<div class="sheet rc-sheet"><div class="tool-h"><h2>↺ 사라진 할 일 찾기</h2><button class="og-x tool-x" data-x title="닫기">✕</button></div>
+      <div class="rc-st" data-st></div><div data-out></div></div>`;
+    document.body.appendChild(sc);
+    sc.addEventListener("click",e=>{ if(e.target===sc) sc.classList.remove("on"); });
+    $("[data-x]",sc).onclick=()=>sc.classList.remove("on"); }
+  const st=$("[data-st]",sc), out=$("[data-out]",sc);
+  out.innerHTML=""; st.innerHTML=`<span class="spin"></span> 이 컴퓨터에 보관된 설정에서 찾는 중…`; sc.classList.add("on");
+  const keyOf=it=>String(it.text||"").replace(/\s+/g," ").trim()+"|"+(it.date||"");
+  const cur=new Set(), curK=new Set();
+  state.widgets.filter(x=>x.type==="todo").forEach(x=>(x.config.items||[]).forEach(it=>{ if(it){ cur.add(String(it.id)); curK.add(keyOf(it)); } }));
+  const found=new Map();
+  const take=(it,at,src)=>{ if(!it||typeof it!=="object"||!it.text) return; const id=String(it.id==null?"":it.id);
+    if((id&&cur.has(id))||curK.has(keyOf(it))) return;
+    const k=id||keyOf(it), p=found.get(k); if(!p||at>p.at) found.set(k,{it,at,src}); };
+  const scanState=(stt,at,src)=>{ ((stt&&stt.widgets)||[]).forEach(x=>{ if(x&&x.type==="todo"&&x.config&&Array.isArray(x.config.items)) x.config.items.forEach(it=>take(it,at,src)); }); };
+  const KIND={before_sync:"동기화 켜기 전", before_pull:"동기화로 가져오기 전", before_restore:"되돌리기 전"};
+  let nb=0;
+  try{ if(hasApi("state_backups")){ const list=await window.pywebview.api.state_backups()||[];
+      for(const bk of list){ try{ const js=await window.pywebview.api.state_backup_get(bk.id); scanState(JSON.parse(js||"{}"), (bk.at||0)*1000, KIND[bk.kind]||"보관된 설정"); nb++; }catch(e){} } } }catch(e){}
+  try{ scanState(JSON.parse(localStorage.getItem("dash.state")||"{}"), 0, "이 컴퓨터 임시 저장"); }catch(e){}
+  try{ const a=JSON.parse(localStorage.getItem(TODO_ARCH)||"{}"); Object.values(a).forEach(o=>{ try{ take(JSON.parse(o.j), o.t, "할 일 보관함"); }catch(e){} }); }catch(e){}
+  /* 같은 글·날짜는 하나만 */
+  const seenK=new Set(), rows=[...found.values()].sort((x,y)=>(x.it.done?1:0)-(y.it.done?1:0)||String(x.it.date||"99999999").localeCompare(String(y.it.date||"99999999"))).filter(r=>{ const k=keyOf(r.it); if(seenK.has(k)) return false; seenK.add(k); return true; });
+  if(!rows.length){ st.textContent=`지금 목록에 없는 할 일을 찾지 못했어요. (보관된 설정 ${nb}개 확인) 다른 컴퓨터에서도 한 번 찾아보세요.`; return; }
+  st.textContent=`지금 목록에 없는 할 일 ${rows.length}개를 찾았어요. 되살릴 것을 고르세요. (일부러 지운 것도 함께 보일 수 있어요)`;
+  const when=t=>t?new Date(t).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"numeric",minute:"2-digit"}):"";
+  const list=el("div","rc-list"); out.appendChild(list);
+  rows.forEach(r=>{ const it=r.it, row=el("label","rc-row"+(it.done?" done":""));
+    row.innerHTML=`<input type="checkbox"${it.done?"":" checked"}><span class="rc-d"></span><span class="rc-t"><span></span><span class="rc-s"></span></span>`;
+    $(".rc-d",row).textContent=it.date?`${+String(it.date).slice(4,6)}/${+String(it.date).slice(6,8)}`:"날짜 없음";
+    $(".rc-t>span",row).textContent=it.text+(it.done?" (완료)":"");
+    $(".rc-s",row).textContent=`${r.src}${r.at?" · "+when(r.at):""}`;
+    row._it=it; list.appendChild(row); });
+  const act=el("div","rc-act"), go=el("button","mini go",""), all=el("button","mini","모두 선택"), none=el("button","mini","선택 해제");
+  act.append(go,all,none); out.appendChild(act);
+  const picked=()=>[...list.querySelectorAll(".rc-row")].filter(r=>r.querySelector("input").checked);
+  const cnt=()=>{ const n=picked().length; go.textContent=`선택한 ${n}개 되살리기`; go.disabled=!n; };
+  list.addEventListener("change",cnt); all.onclick=()=>{ list.querySelectorAll("input").forEach(i=>i.checked=true); cnt(); }; none.onclick=()=>{ list.querySelectorAll("input").forEach(i=>i.checked=false); cnt(); }; cnt();
+  go.onclick=()=>{ const ww=state.widgets.find(x=>x.id===w.id)||w, have=new Set((ww.config.items||[]).map(it=>String(it.id)));
+    const add=picked().map(r=>{ const it=JSON.parse(JSON.stringify(r._it)); it.id=uid(); return it; });   /* 새 번호로: 동기화가 '다른 곳에서 지운 것'으로 보고 다시 지우지 않게 */
+    if(!Array.isArray(ww.config.items)) ww.config.items=[]; add.forEach(it=>ww.config.items.push(it));
+    persist(); sc.classList.remove("on"); renderAll(); toast(`할 일 ${add.length}개를 되살렸어요`); };
+}
 function todoByDate(arr){
   return arr.map((it,i)=>[it,i]).sort((a,b)=>{ const x=a[0].date||"99999999", y=b[0].date||"99999999"; return x<y?-1:x>y?1:a[1]-b[1]; }).map(v=>v[0]);
 }
@@ -3135,6 +3197,7 @@ const WIDGETS = {
     make(b,w,it,drag,showDate){ const row=el("div","ti"+(it.done?" done":"")); row.innerHTML=`<div class="box"><svg viewBox="0 0 24 24" fill="none"><path d="M5 13l4 4L19 7" stroke="#241c05" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="tw"><div class="tx"></div></div><div class="x">✕</div>`;
       if(drag) row.dataset.rid=it.id;
       const tx=$(".tx",row); tx.textContent=it.text; tx.title="클릭: 완료 / 더블클릭: 수정";
+      if(it.memo){ const mm=tx.appendChild(el("div","tmemo")); mm.textContent=it.memo; tx.title=it.memo+"\n\n클릭: 완료 / 더블클릭: 수정"; }
       if(showDate&&it.date){ const dt=el("div","tdate"); const dow=["일","월","화","수","목","금","토"][new Date(+it.date.slice(0,4),+it.date.slice(4,6)-1,+it.date.slice(6,8)).getDay()]; dt.textContent=`${+it.date.slice(4,6)}/${+it.date.slice(6,8)}(${dow})`; dt.title="클릭하면 날짜 변경";
         dt.onpointerdown=e=>e.stopPropagation();
         dt.onclick=e=>{ e.stopPropagation(); const cur=new Date(+it.date.slice(0,4),+it.date.slice(4,6)-1,+it.date.slice(6,8));
@@ -3160,8 +3223,10 @@ const WIDGETS = {
       if(w._editAfter===it.id){ w._editAfter=null; setTimeout(()=>{ if(tx.isConnected) startEdit(); },0); }
       return row; },
     drawList(b,w){ setTimeout(syncTodoNotices,0); const body=$("[data-body]",b); body.innerHTML=""; body.appendChild(this.addRow(b,w));
-      const list=el("div","list"); body.appendChild(list); const items=w.config.items;
-      if(!items.length){ list.innerHTML=`<div class="empty">아직 할 일이 없어요. 날짜를 고르고 입력해 보세요.</div>`; return; }
+      const list=el("div","list"); body.appendChild(list); const items=w.config.items; todoArchive(w);
+      const rec=el("button","trec","↺ 사라진 할 일 찾기"); rec.title="동기화 등으로 없어진 할 일을 이 컴퓨터의 보관본에서 찾아 되살려요"; rec.onclick=()=>todoRecoverOpen(b,w);
+      if(!items.length){ list.innerHTML=`<div class="empty">아직 할 일이 없어요. 날짜를 고르고 입력해 보세요.</div>`; body.appendChild(rec); return; }
+      body.appendChild(rec);
       const active=todoByDate(items.filter(i=>!i.done)), done=items.map((it,i)=>[it,i]).filter(v=>v[0].done).sort((a,b)=>{ const x=a[0].date||"", y=b[0].date||""; return x<y?1:x>y?-1:b[1]-a[1]; }).map(v=>v[0]);   /* 할 일은 날짜순, 완료됨은 최신 날짜가 위로 */
       const td=ymd(new Date());                                                  /* 오늘 → 밀린 일 → 다가오는 일로 묶어 보여 줌 */
       [["오늘","g-today",it=>it.date===td],["밀린 일","g-late",it=>it.date&&it.date<td],["다가오는 일","g-next",it=>!it.date||it.date>td]].forEach(([label,gc,fn])=>{
@@ -3170,7 +3235,7 @@ const WIDGETS = {
         rs.forEach(it=>box.appendChild(this.make(b,w,it,true,true))); list.appendChild(box); });
       if(done.length){ const open=!!w.config.showDone; const hdr=el("div","donehdr"+(open?" open":"")); hdr.innerHTML=`<span class="chev">▸</span> 완료됨 ${done.length}`; hdr.onclick=()=>{ w.config.showDone=!w.config.showDone; persist(); this.drawList(b,w); }; list.appendChild(hdr); if(open){ done.forEach(it=>list.appendChild(this.make(b,w,it,true,true))); } }
     },
-    drawCal(b,w){ setTimeout(syncTodoNotices,0); const body=$("[data-body]",b); const todayStr=ymd(new Date());
+    drawCal(b,w){ setTimeout(syncTodoNotices,0); todoArchive(w); const body=$("[data-body]",b); const todayStr=ymd(new Date());
       if(!w.config.sel || w.config.selSetOn!==todayStr){ w.config.sel=todayStr; w.config.moff=0; w.config.selSetOn=todayStr; }
       const base=new Date(); base.setDate(1); base.setMonth(base.getMonth()+(w.config.moff||0));
       const y=base.getFullYear(), m=base.getMonth(), dim=new Date(y,m+1,0).getDate(), startDow=new Date(y,m,1).getDay();
@@ -6257,9 +6322,9 @@ function showUpdateBar(r){
   setTimeout(()=>bar.classList.add("on"), 60);
 }
 
-const APP_VER="2026-12-16.1";
+const APP_VER="2026-12-18.2";
 /* 업데이트 안내 문구: 배포할 때 release_check.py 가 이 줄을 읽어 version.json 의 notes 로 넣음 (고칠 때마다 함께 바꿀 것) */
-const RELEASE_NOTES="시간표 등 위젯에서 새로 검색해도 예전 검색 내용으로 돌아가던 문제를 고쳤어요. 검색어·탭·고른 날짜처럼 '보는 상태'는 이제 컴퓨터마다 따로 기억하고, 다른 컴퓨터와 맞추지 않아요.";
+const RELEASE_NOTES="할 일 위젯의 AI 쪽지 정리 기능을 뺐어요. 할 일 목록 아래 [↺ 사라진 할 일 찾기]로, 이 컴퓨터에 보관된 예전 설정에서 없어진 할 일을 찾아 되살릴 수 있어요. 시간표 등에서 검색이 예전 내용으로 돌아가던 문제도 고쳤어요.";
 let _palTab="basic";
 function buildPalette(){ const p=$("#palette"); p.innerHTML=""; const vt=$("#verTag");
   if(vt){ vt.textContent=`화면 ${APP_VER} · 위젯 ${Object.keys(WIDGETS).length}개`; vt.title="눌러서 새 버전 확인"; vt.style.cursor="pointer"; vt.onclick=()=>checkUpdate(true);
