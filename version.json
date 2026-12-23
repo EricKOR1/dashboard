@@ -1,11 +1,11 @@
 {
-  "ui_version": "2026-12-18.2",
+  "ui_version": "2026-12-23.1",
   "ui_url": "https://raw.githubusercontent.com/EricKOR1/dashboard/main/index.html",
   "app_version": "1.5.28",
   "app_url": "https://github.com/EricKOR1/dashboard/releases/latest/download/MyDashboard.zip",
   "page_url": "https://github.com/EricKOR1/dashboard/releases",
-  "notes": "할 일 위젯의 AI 쪽지 정리 기능을 뺐어요. 할 일 목록 아래 [↺ 사라진 할 일 찾기]로, 이 컴퓨터에 보관된 예전 설정에서 없어진 할 일을 찾아 되살릴 수 있어요. 시간표 등에서 검색이 예전 내용으로 돌아가던 문제도 고쳤어요.",
-  "ui_sha256": "1d485245fb8782ae9c6c2d202e51b63883642a3ed2ff1d9fa8b80e611b316041",
+  "notes": "폰에서 할 일을 완료로 체크해도 다시 돌아오던 문제를 고쳤어요. PC와 폰에서 같은 할 일을 비슷한 때에 바꾸면, 완료 표시는 나중에 누른 쪽을 따라요.",
+  "ui_sha256": "edfcb36417d0af855a7c52680a036fc135ee887dd17a2dee67dfc72e01f48c55",
   "ai_relay": "https://script.google.com/macros/s/AKfycbyMowwC0FkVsS_gi2-n6tRhKQNBRfhoNrLh1ZOxPQwUWGRvtZtJ1I7S_3iDNcH5Q5Dz/exec",
   "app_sha256": "82f34091bcf6511fe2c7d45260a642160579af05155fc7d2771b5af1c6e464f2"
 }
