@@ -687,7 +687,7 @@ async function afterLogin(tok, expiresIn, rt){
   const prev=S.email;
   S.tok=tok; S.exp=Date.now()+(Number(expiresIn||3600)-120)*1000; if(rt!==undefined) S.rt=rt||"";
   try{ const u=await (await fetch("https://www.googleapis.com/oauth2/v3/userinfo",{headers:{Authorization:"Bearer "+S.tok}})).json(); S.email=u.email||S.email; }catch(e){}
-  if(prev && prev!==S.email){ S.snap={live:null, xl:null}; S.snapMt={live:"", xl:""}; S.snapReady={live:false, xl:false}; S.data=null; S.file=null; }   // 다른 계정
+  if(prev && prev!==S.email){ S.snap={live:null, xl:null}; S.snapMt={live:"", xl:""}; S.snapReady={live:false, xl:false}; S.data=null; S.file=null; Outbox.clear(); }   // 다른 계정
   saveAuth(); startMain(); }
 let tokenClient=null, codeClient=null;
 function initGis(){
@@ -718,7 +718,7 @@ function login(){
 }
 function logout(){
   try{ if(window.google && google.accounts && google.accounts.oauth2){ if(S.rt) google.accounts.oauth2.revoke(S.rt, ()=>{}); else if(S.tok) google.accounts.oauth2.revoke(S.tok, ()=>{}); } }catch(e){}
-  S.tok=null; S.exp=0; S.rt=""; S.email=""; S.data=null; S.file=null;
+  S.tok=null; S.exp=0; S.rt=""; S.email=""; S.data=null; S.file=null; Outbox.clear();
   try{ localStorage.removeItem("m.auth"); localStorage.removeItem("m.xseen"); }catch(e){}
   XF.seen=null; XF.files=null; XF.fresh=new Set(); xfBadge();
   S.snap={live:null, xl:null}; S.snapMt={live:"", xl:""}; S.snapReady={live:false, xl:false}; SnapDB.clear();   /* 이 폰에 기억한 PC 내용도 지움 */
@@ -742,7 +742,7 @@ function listApp(fresh){                                     /* 앱 폴더 목�
   _listP.catch(()=>{ _listP=null; }); return _listP; }
 async function findFile(fresh){ return (await listApp(fresh)).find(f=>f.name===STATE_NAME) || null; }
 async function fileMeta(id){ const r=await api(`${API}/files/${encodeURIComponent(id)}?fields=id,modifiedTime`); return r.json(); }
-async function download(id){ const r=await api(`${API}/files/${encodeURIComponent(id)}?alt=media`); return r.json(); }
+async function download(id){ const r=await api(`${API}/files/${encodeURIComponent(id)}?alt=media`,{cache:"no-store"}); return r.json(); }
 async function upload(id, data){                       // PC 프로그램과 같은 형식으로 저장
   const b = "----mdash"+Date.now();
   const meta = {appProperties:{savedAt:String(data.savedAt||0), device:dev, device_name:"모바일"}};
@@ -776,13 +776,16 @@ async function _refresh(force){
   if(S.arrange) return;                                                           // 배치 편집 중엔 건드리지 않음
   try{
     if(!S.data) setStatus("불러오는 중…");
+    const rev=S.rev||0;
     const f = await findFile(true);                         // 앱 폴더 목록 한 번으로 대시보드·PC 내용 둘 다 바뀌었는지 확인
     S.booted=true;
+    if(S.flushing || rev!==(S.rev||0)) return;               /* 확인하는 사이 폰이 저장함 → 이 결과는 옛것이라 버림 */
     if(!f){ S.file=null; S.data=null; dataCache(null); renderEmpty(); setStatus(""); return; }
     if(S.data && S.file && S.file.id===f.id && S.file.modifiedTime===f.modifiedTime){ setStatus("최신"); return; }   /* 기억해 둔 것과 같으면 받지 않음 */
     const d = clean(await download(f.id));
     if(!d) throw new Error("bad");
-    S.file={id:f.id, modifiedTime:f.modifiedTime}; S.data=d; dataCache(S.data); $("#bar").hidden=false; safeRender(); setStatus("최신"); _burstUntil=Date.now()+60000;
+    if(S.flushing || rev!==(S.rev||0)) return;
+    S.file={id:f.id, modifiedTime:f.modifiedTime}; dataCache(d); recheckToggles(d); S.data=withPending(d); $("#bar").hidden=false; safeRender(); setStatus("최신"); _burstUntil=Date.now()+60000;
   }catch(e){
     if(e instanceof AuthError){ needLogin(); return; }
     setStatus("연결 확인 필요", true);
@@ -792,19 +795,20 @@ async function _refresh(force){
 function commit(op, delay){
   if(!S.data) return;
   op(S.data); S.data.savedAt=Date.now(); render();
-  S.pending.push(op); setStatus("저장 대기…");
+  op.at=Date.now(); S.pending.push(op); Outbox.save(); setStatus("저장 대기…");
   clearTimeout(S.flushT); S.flushT=setTimeout(flush, delay==null?700:delay);
 }
 async function flush(){
   if(S.flushing) return;                                          /* 저장 중이면 끝난 뒤 이어서 */
   clearTimeout(S.flushT); S.flushT=null;
   if(!S.pending.length) return;
-  S.flushing=true; const ops=S.pending.splice(0); let retry=0, saved=false;
+  S.flushing=true; const ops=S.pending.splice(0); S.inflight=ops; let retry=0, saved=false;
   try{
     setStatus("저장 중…");
     for(let k=0;k<3;k++){                                          /* 받고 올리는 사이 다른 기기가 올렸으면 다시 받아서 적용 (최대 3번) */
       const f = await findFile(true);
-      if(!f) throw new Error("gone");
+      if(!f){ S.gone=(S.gone||0)+1; if(S.gone>=3){ S.gone=0; ops.length=0; } throw new Error("gone"); }   /* 보관함이 정말 없으면 계속 붙잡고 있지 않음 */
+      S.gone=0;
       const latest = clean(await download(f.id));
       if(!latest) throw new Error("bad");
       const wsig=w=>JSON.stringify([w.title||"", w.config||{}]), before=new Map((latest.widgets||[]).map(w=>[w.id,wsig(w)]));
@@ -813,15 +817,19 @@ async function flush(){
       latest.savedAt = Date.now();
       if(k<2){ const m=await fileMeta(f.id); if(m && m.modifiedTime && m.modifiedTime!==f.modifiedTime) continue; }
       const r = await upload(f.id, latest);
-      S.file={id:r.id||f.id, modifiedTime:r.modifiedTime}; S.data=latest; dataCache(S.data); saved=true; break;
+      S.rev=(S.rev||0)+1; S.booted=true;
+      S.file={id:r.id||f.id, modifiedTime:r.modifiedTime}; dataCache(latest); S.inflight=[]; saved=true;
+      { const tg=ops.filter(o=>o.desc&&o.desc[0]==="Todo"&&o.desc[1]==="toggle"), key=o=>JSON.parse(o.desc[2]).slice(0,2).join("|"), ks=new Set(tg.map(key));
+        S.recent=(S.recent||[]).filter(x=>!ks.has(key(x.op))||tg.includes(x.op)); tg.forEach(o=>{ if(!S.recent.some(x=>x.op===o)) S.recent.push({op:o, at:Date.now(), n:0}); }); }
+      S.data=withPending(latest); $("#bar").hidden=false; break;
     }
     setStatus("저장됨"); _burstUntil=Date.now()+60000;
   }catch(e){
-    S.pending.unshift(...ops);
+    if(!saved) S.pending.unshift(...ops);
     if(e instanceof AuthError){ needLogin(); retry=-1; }           /* 다시 로그인하면 이어서 저장 */
     else { setStatus("저장 실패 · 다시 시도 중", true); retry=5000; }
   }finally{
-    S.flushing=false;
+    S.flushing=false; S.inflight=[]; Outbox.save();
     if(S.pending.length && retry>=0){ clearTimeout(S.flushT); S.flushT=setTimeout(flush, retry||700); }
   }
   if(saved) safeRender();
@@ -846,8 +854,9 @@ function cfg(w){ if(!w.config||typeof w.config!=="object") w.config={}; return w
 
 /* ===== 할 일 (PC와 같은 순서 규칙) ===== */
 const Todo = {
-  toggle:(wid,id,done)=>d=>{ const w=W(d,wid); if(!w) return; const a=cfg(w).items||(cfg(w).items=[]);
-    const i=a.findIndex(x=>x.id===id); if(i<0) return; const it=a[i]; if(!!it.done===done) return;
+  /* t: 누른 때 (it.dAt에 남김) → 더 나중에 다른 기기에서 바꾼 것이 있으면 그쪽을 따름 */
+  toggle:(wid,id,done,t)=>d=>{ const w=W(d,wid); if(!w) return; const a=cfg(w).items||(cfg(w).items=[]);
+    const i=a.findIndex(x=>x.id===id); if(i<0) return; const it=a[i]; if((+it.dAt||0)>t) return; it.dAt=t; if(!!it.done===done) return;
     if(done){ let prev=null; for(let k=i-1;k>=0;k--){ if(!a[k].done){ prev=a[k].id; break; } } it._prevId=prev; it.done=true; a.splice(i,1); a.push(it); }
     else { it.done=false; a.splice(i,1); let at; if(it._prevId){ const pi=a.findIndex(x=>x.id===it._prevId&&!x.done); at=pi>=0?pi+1:a.findIndex(x=>x.done); } else at=0; if(at<0) at=a.length; a.splice(at,0,it); it._prevId=null; } },
   add:(wid,it)=>d=>{ const w=W(d,wid); if(!w) return; const a=cfg(w).items||(cfg(w).items=[]); if(a.some(x=>x.id===it.id)) return;
@@ -873,6 +882,27 @@ const List = {                                         // D-Day(events) · 바�
   add:(wid,key,it)=>d=>{ const w=W(d,wid); if(!w) return; const a=cfg(w)[key]||(cfg(w)[key]=[]); if(!a.some(x=>x.id===it.id)) a.push(it); },
   del:(wid,key,id)=>d=>{ const w=W(d,wid); if(w&&Array.isArray(cfg(w)[key])) cfg(w)[key]=cfg(w)[key].filter(x=>x.id!==id); },
 };
+
+/* 바꾼 내용을 '이름+값'으로도 남김 → 저장 전에 앱을 닫아도 다음에 켤 때 이어서 저장 */
+const OPS={Todo,Note,List};
+Object.keys(OPS).forEach(ns=>Object.keys(OPS[ns]).forEach(nm=>{ const f=OPS[ns][nm];
+  OPS[ns][nm]=(...a)=>{ const js=JSON.stringify(a), fn=d=>f(...JSON.parse(js))(d); fn.desc=[ns,nm,js]; return fn; }; }));
+const Outbox={
+  save(){ try{ const ops=(S.inflight||[]).concat(S.pending).filter(o=>o.desc).map(o=>({d:o.desc, at:o.at||Date.now()}));
+      if(ops.length&&S.email) localStorage.setItem("m.outbox", JSON.stringify({email:S.email, ops})); else localStorage.removeItem("m.outbox"); }catch(e){} },
+  load(){ if(this.done) return; this.done=true;
+    try{ const o=JSON.parse(localStorage.getItem("m.outbox")||"null"); if(!o||o.email!==S.email||!Array.isArray(o.ops)) return;
+      const ops=o.ops.filter(x=>x&&Array.isArray(x.d)&&Date.now()-x.at<3*864e5&&OPS[x.d[0]]&&typeof OPS[x.d[0]][x.d[1]]==="function")
+        .map(x=>{ const f=OPS[x.d[0]][x.d[1]](...JSON.parse(x.d[2])); f.at=x.at; return f; });
+      S.pending.unshift(...ops); }catch(e){} },
+  clear(){ S.pending=[]; S.inflight=[]; S.recent=[]; try{ localStorage.removeItem("m.outbox"); }catch(e){} } };
+/* 새로 받은 내용에, 아직 저장 안 된 내 수정을 얹음 (체크한 것이 잠깐 풀려 보이지 않게) */
+function withPending(d){ S.pending.forEach(o=>{ try{ o(d); }catch(e){} }); return d; }
+/* 폰이 저장한 '완료'를 다른 기기가 예전 내용으로 덮었으면 다시 저장 목록에 (다른 기기에서 일부러 바꾼 것은 dAt이 남아 있어 건드리지 않음) */
+function recheckToggles(d){ S.recent=(S.recent||[]).filter(r=>Date.now()-r.at<600000&&r.n<3);
+  S.recent.forEach(r=>{ const [wid,id,done,t]=JSON.parse(r.op.desc[2]), w=W(d,wid), it=w&&(cfg(w).items||[]).find(x=>x.id===id);
+    if(it && !!it.done!==done && (+it.dAt||0)<t){ r.n++; S.pending.push(r.op); } });
+  if(S.pending.length){ Outbox.save(); clearTimeout(S.flushT); S.flushT=setTimeout(flush,300); } }
 
 /* ===== 화면 꾸미기: 이 폰의 선택 (PC와 맞출지, 직접 고른 테마) ===== */
 function thPref(){ try{ const o=JSON.parse(localStorage.getItem("m.theme")||"{}"); return {sync:o.sync!==false, pick:typeof o.pick==="string"?o.pick:""}; }
@@ -1535,7 +1565,7 @@ function drawTodo(sec,w,title){
   const row=(it)=>{
     const due=fmtDue(it.date);
     const r=h("div",{class:"row"+(it.done?" done":"")});
-    const chk=h("button",{class:"chk","aria-label":it.done?"완료 취소":"완료", onclick:()=>commit(Todo.toggle(w.id,it.id,!it.done))});
+    const chk=h("button",{class:"chk","aria-label":it.done?"완료 취소":"완료", onclick:()=>commit(Todo.toggle(w.id,it.id,!it.done,Math.max(Date.now(),(+it.dAt||0)+1)),250)});
     chk.innerHTML=CHECK;
     const tx=h("button",{class:"txt", text:String(it.text||"")});
     tx.addEventListener("click",()=>{
@@ -1688,11 +1718,12 @@ function needLogin(){ setStatus(""); showHello("로그인 시간이 지났어요
 const dataKey=()=>"data:"+(S.email||"");
 function dataCache(d){ if(!S.email) return; SnapDB.set(dataKey(), d&&S.file?{file:S.file, data:d}:null); }
 async function startMain(){
+  Outbox.load();                                                       /* 지난번에 저장 못 하고 닫힌 수정 이어받기 */
   $("#bar").hidden=false; S.booted=false;
   if(!S.data){ $("#app").innerHTML=""; $("#app").appendChild(h("p",{class:"empty", text:"불러오는 중…"})); }
   if(signedIn() && !S.tok) ensureTok().catch(()=>{});                  /* 출입증 새로 받기를 바로 시작 (화면 그리는 동안) */
   const c=S.data?null:await Promise.race([SnapDB.get(dataKey()), new Promise(r=>setTimeout(()=>r(null),800))]);
-  if(c && c.data && c.file && !S.data){ const d=clean(c.data); if(d){ S.data=d; S.file=c.file; setStatus("확인 중…"); safeRender(); } }
+  if(c && c.data && c.file && !S.data){ const d=clean(c.data); if(d){ S.data=withPending(d); S.file=c.file; setStatus("확인 중…"); safeRender(); } }
   loadSnapCache();                                                     /* 기억해 둔 PC 내용 → 위젯 칸 바로 채움 */
   refresh(true);                                                       /* 그다음 드라이브와 맞춤 (목록은 한 번만 받아 같이 씀) */
 }

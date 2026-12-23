@@ -3208,6 +3208,7 @@ const WIDGETS = {
         else if(it.date<td){ row.classList.add("is-late"); if(dt){ const a=new Date(+it.date.slice(0,4),+it.date.slice(4,6)-1,+it.date.slice(6,8)), n=new Date(); n.setHours(0,0,0,0); dt.textContent=`${Math.round((n-a)/86400000)}일 지남`; } } }
       const redraw=()=>{ if(w.config.tab==="cal") this.drawCal(b,w); else this.drawList(b,w); };
       const flip=(x)=>{ const a=w.config.items, i=a.indexOf(x); if(i<0) return;
+        x.dAt=Math.max(Date.now(),(+x.dAt||0)+1);                /* 완료/취소를 누른 때 → 폰과 동시에 바꿨을 때 나중에 누른 쪽을 따름 */
         if(!x.done){ let prev=null; for(let k=i-1;k>=0;k--){ if(!a[k].done){ prev=a[k].id; break; } } x._prevId=prev; x.done=true; w.config.showDone=false; a.splice(i,1); a.push(x); }
         else { x.done=false; notifUndismiss("todo:"+x.id); a.splice(i,1); let at; if(x._prevId){ const pi=a.findIndex(y=>y.id===x._prevId && !y.done); at = pi>=0 ? pi+1 : a.findIndex(y=>y.done); } else { at=0; } if(at<0) at=a.length; a.splice(at,0,x); x._prevId=null; }
         persist(); redraw(); };
@@ -5144,7 +5145,9 @@ function _autoMerge(l, r, b){
     const same=(x,id)=>BI&&BI[id]!==undefined&&_itSig(x)===BI[id];     /* 지난번 맞춘 뒤 안 바뀜 */
     rb.forEach(x=>{ const id=x&&x.id!=null?String(x.id):null; if(id===null){ out.push(cp(x)); return; } seen.add(id);
       const lx=L.get(id);
-      if(lx){ out.push(cp(same(lx,id)?x:lx)); return; }                /* 둘 다 있음: 이 PC가 안 고쳤으면 클라우드 것 */
+      if(lx){ const o=cp(same(lx,id)?x:lx);                            /* 둘 다 있음: 이 PC가 안 고쳤으면 클라우드 것 */
+        if(!!x.done!==!!lx.done && (+x.dAt||0)!==(+lx.dAt||0)){ const nw=(+x.dAt||0)>(+lx.dAt||0)?x:lx; o.done=!!nw.done; o.dAt=nw.dAt; }   /* 완료 표시는 나중에 누른 쪽 */
+        out.push(o); return; }
       if(same(x,id)) return;                                           /* 이 PC에서 지움 (클라우드는 그대로) → 지움 */
       out.push(cp(x)); });                                             /* 클라우드에 새로 생김 / 이 PC가 지웠지만 클라우드에서 고침 */
     a.forEach(x=>{ const id=x&&x.id!=null?String(x.id):null; if(id===null||seen.has(id)) return;
@@ -6322,9 +6325,9 @@ function showUpdateBar(r){
   setTimeout(()=>bar.classList.add("on"), 60);
 }
 
-const APP_VER="2026-12-18.2";
+const APP_VER="2026-12-23.1";
 /* 업데이트 안내 문구: 배포할 때 release_check.py 가 이 줄을 읽어 version.json 의 notes 로 넣음 (고칠 때마다 함께 바꿀 것) */
-const RELEASE_NOTES="할 일 위젯의 AI 쪽지 정리 기능을 뺐어요. 할 일 목록 아래 [↺ 사라진 할 일 찾기]로, 이 컴퓨터에 보관된 예전 설정에서 없어진 할 일을 찾아 되살릴 수 있어요. 시간표 등에서 검색이 예전 내용으로 돌아가던 문제도 고쳤어요.";
+const RELEASE_NOTES="폰에서 할 일을 완료로 체크해도 다시 돌아오던 문제를 고쳤어요. PC와 폰에서 같은 할 일을 비슷한 때에 바꾸면, 완료 표시는 나중에 누른 쪽을 따라요.";
 let _palTab="basic";
 function buildPalette(){ const p=$("#palette"); p.innerHTML=""; const vt=$("#verTag");
   if(vt){ vt.textContent=`화면 ${APP_VER} · 위젯 ${Object.keys(WIDGETS).length}개`; vt.title="눌러서 새 버전 확인"; vt.style.cursor="pointer"; vt.onclick=()=>checkUpdate(true);
