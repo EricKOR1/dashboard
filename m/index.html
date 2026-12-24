@@ -639,8 +639,11 @@ let _errSince=0;
 function setStatus(msg, err){ const s=$("#st");
   if(!msg){ _errSince=0; s.textContent=""; s.classList.remove("err"); return; }
   if(err){ if(!_errSince) _errSince=Date.now(); } else _errSince=0;
-  const bad=!!err && Date.now()-_errSince>=60000, txt=bad?msg:"연결중";
+  const bad=!!err && Date.now()-_errSince>=60000, txt=bad?msg:(S.checking&&S.data?"새 내용 확인 중…":"연결중");
   if(s.textContent!==txt) s.textContent=txt; s.classList.toggle("err", bad); }
+
+/* 켠 뒤 첫 확인이 끝날 때까지만 '새 내용 확인 중…' (지금 보이는 것이 기억해 둔 내용이라는 뜻) */
+function setChecking(on){ if(!!S.checking===on) return; S.checking=on; if(signedIn()) setStatus("확인"); }
 
 /* ===== 로그인 =====
    · 중계소가 준비돼 있으면 '로그인 유지': 갱신 토큰을 이 폰에만 보관하고, 1시간짜리 출입증이 끝나면 중계소를 거쳐 조용히 새로 받음
@@ -662,9 +665,11 @@ function relayUrl(){ if(!_relayP){
     _relayP = RELAY_RE.test(mem) ? Promise.resolve(mem) : fresh.then(u=>u||RELAY_DEFAULT);   /* 기억해 둔 주소로 바로 (새 주소는 뒤에서 받아 다음부터) */
     if(RELAY_RE.test(mem)) fresh.then(u=>{ if(u&&u!==mem) _relayP=Promise.resolve(u); }); }
   return _relayP; }
-async function relay(body, ms){ const url=await relayUrl(); const ctl=typeof AbortController!=="undefined"?new AbortController():null; const t=ctl?setTimeout(()=>ctl.abort(), ms||20000):null;
+/* 진행 중인 통신 목록: 폰이 앱을 재우면 통신이 끝나지 않고 굳을 수 있어서, 다시 켤 때 모두 끊고 새로 시작 */
+const NET=new Set();
+async function relay(body, ms){ const url=await relayUrl(); const ctl=typeof AbortController!=="undefined"?new AbortController():null; if(ctl) NET.add(ctl); const t=ctl?setTimeout(()=>ctl.abort(), ms||20000):null;
   try{ const r=await fetch(url,{method:"POST", body:JSON.stringify(body), redirect:"follow", signal:ctl?ctl.signal:undefined}); return await r.json(); }
-  finally{ if(t) clearTimeout(t); } }
+  finally{ if(t) clearTimeout(t); if(ctl) NET.delete(ctl); } }
 S.relayOk=null;                                                    // null=아직 모름, true=로그인 유지 가능, false=예전 방식
 function checkRelay(){ if(S.relayOk!==null || S._relayChk) return S._relayChk;
   S._relayChk=relay({type:"oping"},8000).then(j=>{ S.relayOk=!!(j&&j.ok&&j.ready); }).catch(()=>{ S.relayOk=false; }).finally(()=>{ S._relayChk=null; });
@@ -680,6 +685,7 @@ function ensureTok(){
       if(j && j.error==="invalid_grant"){ S.rt=""; S.tok=null; saveAuth(); return false; }   // 로그아웃·권한 취소됨
       throw new Error("relay "+(j&&j.error||"?"));
     } catch(e){                                                    // 중계소·인터넷 문제: 로그인은 유지. 인터넷은 되는데 계속 안 되면 다시 로그인 안내
+      if(e && e.name==="AbortError") throw e;                      // 앱을 다시 켜며 끊었거나 응답이 늦음: 로그인 문제로 세지 않음
       S.refFail=(S.refFail||0)+1; if(S.refFail>=3 && navigator.onLine!==false){ S.refFail=0; return false; } throw e;
     } finally { _refP=null; } })();
   return _refP; }
@@ -734,23 +740,26 @@ async function api(url, opts={}, again){
   if(!r.ok) throw new Error("HTTP "+r.status);
   return r;
 }
+/* 답을 끝까지 받는 데 시간 제한을 둠 (응답 없이 멈춰서 새 내용 확인이 영영 막히지 않게) */
+async function apiJson(url, opts, ms){ const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(), ms||15000); NET.add(ctl);
+  try{ const r=await api(url, Object.assign({cache:"no-store"}, opts||{}, {signal:ctl.signal})); return await r.json(); }
+  finally{ clearTimeout(t); NET.delete(ctl); } }
 let _listP=null, _listAt=0;
 function listApp(fresh){                                     /* 앱 폴더 목록: 동시에·2초 안에 또 부르면 같은 결과를 씀 (요청 수 줄이기) */
   if(_listP && !fresh && Date.now()-_listAt<2000) return _listP;
   _listAt=Date.now();
-  _listP=api(`${API}/files?spaces=appDataFolder&pageSize=200&fields=files(id,name,modifiedTime)`).then(r=>r.json()).then(j=>j.files||[]);
-  _listP.catch(()=>{ _listP=null; }); return _listP; }
-async function findFile(fresh){ return (await listApp(fresh)).find(f=>f.name===STATE_NAME) || null; }
-async function fileMeta(id){ const r=await api(`${API}/files/${encodeURIComponent(id)}?fields=id,modifiedTime`); return r.json(); }
-async function download(id){ const r=await api(`${API}/files/${encodeURIComponent(id)}?alt=media`,{cache:"no-store"}); return r.json(); }
+  const p=_listP=apiJson(`${API}/files?spaces=appDataFolder&pageSize=200&fields=files(id,name,modifiedTime)`).then(j=>j.files||[]);
+  p.catch(()=>{ if(_listP===p) _listP=null; }); return p; }
+async function findFile(fresh){ return (await listApp(fresh)).filter(f=>f.name===STATE_NAME).sort((a,b)=>a.modifiedTime<b.modifiedTime?1:-1)[0] || null; }
+async function fileMeta(id){ return apiJson(`${API}/files/${encodeURIComponent(id)}?fields=id,modifiedTime`); }
+async function download(id){ return apiJson(`${API}/files/${encodeURIComponent(id)}?alt=media`, null, 45000); }
 async function upload(id, data){                       // PC 프로그램과 같은 형식으로 저장
   const b = "----mdash"+Date.now();
   const meta = {appProperties:{savedAt:String(data.savedAt||0), device:dev, device_name:"모바일"}};
   const body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`
     + `--${b}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(data)}\r\n--${b}--`;
-  const r = await api(`${UP}/files/${encodeURIComponent(id)}?uploadType=multipart&fields=id,modifiedTime`,
-    {method:"PATCH", headers:{"Content-Type":"multipart/related; boundary="+b}, body});
-  return r.json();
+  return apiJson(`${UP}/files/${encodeURIComponent(id)}?uploadType=multipart&fields=id,modifiedTime`,
+    {method:"PATCH", headers:{"Content-Type":"multipart/related; boundary="+b}, body}, 45000);
 }
 function valid(d){ return d && typeof d==="object" && Array.isArray(d.widgets); }
 /* 다른 기기에서 온 자료 정리: 망가진 위젯·항목·메모는 빼고 씀 (화면이 비거나 저장이 멈추지 않게) */
@@ -777,15 +786,18 @@ async function _refresh(force){
   try{
     if(!S.data) setStatus("불러오는 중…");
     const rev=S.rev||0;
+    const metaP = force && S.file ? fileMeta(S.file.id).catch(()=>null) : null;      // 켤 때는 파일에 직접 한 번 더 물어봄 (목록은 조금 늦게 바뀔 수 있음)
     const f = await findFile(true);                         // 앱 폴더 목록 한 번으로 대시보드·PC 내용 둘 다 바뀌었는지 확인
     S.booted=true;
     if(S.flushing || rev!==(S.rev||0)) return;               /* 확인하는 사이 폰이 저장함 → 이 결과는 옛것이라 버림 */
     if(!f){ S.file=null; S.data=null; dataCache(null); renderEmpty(); setStatus(""); return; }
-    if(S.data && S.file && S.file.id===f.id && S.file.modifiedTime===f.modifiedTime){ setStatus("최신"); return; }   /* 기억해 둔 것과 같으면 받지 않음 */
+    const m = metaP ? await metaP : null; if(m && m.id===f.id && m.modifiedTime>f.modifiedTime) f.modifiedTime=m.modifiedTime;
+    if(S.flushing || rev!==(S.rev||0)) return;
+    if(S.data && S.file && S.file.id===f.id && S.file.modifiedTime===f.modifiedTime){ setChecking(false); setStatus("최신"); if(S.drawnDay!==ymdNow()) safeRender(); return; }   /* 기억해 둔 것과 같으면 받지 않음 */
     const d = clean(await download(f.id));
     if(!d) throw new Error("bad");
     if(S.flushing || rev!==(S.rev||0)) return;
-    S.file={id:f.id, modifiedTime:f.modifiedTime}; dataCache(d); recheckToggles(d); S.data=withPending(d); $("#bar").hidden=false; safeRender(); setStatus("최신"); _burstUntil=Date.now()+60000;
+    S.file={id:f.id, modifiedTime:f.modifiedTime}; dataCache(d); recheckToggles(d); S.data=withPending(d); setChecking(false); $("#bar").hidden=false; safeRender(); setStatus("최신"); _burstUntil=Date.now()+60000;
   }catch(e){
     if(e instanceof AuthError){ needLogin(); return; }
     setStatus("연결 확인 필요", true);
@@ -821,7 +833,7 @@ async function flush(){
       S.file={id:r.id||f.id, modifiedTime:r.modifiedTime}; dataCache(latest); S.inflight=[]; saved=true;
       { const tg=ops.filter(o=>o.desc&&o.desc[0]==="Todo"&&o.desc[1]==="toggle"), key=o=>JSON.parse(o.desc[2]).slice(0,2).join("|"), ks=new Set(tg.map(key));
         S.recent=(S.recent||[]).filter(x=>!ks.has(key(x.op))||tg.includes(x.op)); tg.forEach(o=>{ if(!S.recent.some(x=>x.op===o)) S.recent.push({op:o, at:Date.now(), n:0}); }); }
-      S.data=withPending(latest); $("#bar").hidden=false; break;
+      S.data=withPending(latest); setChecking(false); $("#bar").hidden=false; break;
     }
     setStatus("저장됨"); _burstUntil=Date.now()+60000;
   }catch(e){
@@ -1518,7 +1530,7 @@ function keepScroll(app){
 }
 function render(){
   if(S.dragging){ S.renderLater=true; return; }                   // 배치를 옮기는 중에는 다시 그리지 않음
-  applyTheme();
+  applyTheme(); S.drawnDay=ymdNow();
   const app=$("#app"); const back=keepScroll(app); app.innerHTML="";
   const d=S.data; if(!d){ app.style.minHeight=""; renderEmpty(); return; }
   const now=new Date(), today=ymdNow();
@@ -1724,6 +1736,7 @@ async function startMain(){
   if(signedIn() && !S.tok) ensureTok().catch(()=>{});                  /* 출입증 새로 받기를 바로 시작 (화면 그리는 동안) */
   const c=S.data?null:await Promise.race([SnapDB.get(dataKey()), new Promise(r=>setTimeout(()=>r(null),800))]);
   if(c && c.data && c.file && !S.data){ const d=clean(c.data); if(d){ S.data=withPending(d); S.file=c.file; setStatus("확인 중…"); safeRender(); } }
+  setChecking(true);
   loadSnapCache();                                                     /* 기억해 둔 PC 내용 → 위젯 칸 바로 채움 */
   refresh(true);                                                       /* 그다음 드라이브와 맞춤 (목록은 한 번만 받아 같이 씀) */
 }
@@ -1873,7 +1886,16 @@ const Back={ armed:false, waitUntil:0, timer:0,
 window.addEventListener("popstate",()=>Back.pop());
 ["pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,()=>{ clearTimeout(Back.timer); Back.waitUntil=0; Back.arm(); }, {capture:true, passive:true}));   /* 계속 쓰면 다시 걸어 둠 */
 Back.arm();
-document.addEventListener("visibilitychange",()=>{ if(!document.hidden && signedIn()) refresh(false); });
+/* 앱을 다시 켰을 때: 굳은 통신을 끊고 바로 새 내용을 받음 */
+let _hidAt=0, _wakeAt=0;
+function wake(gone){ if(!signedIn() || document.hidden || Date.now()-_wakeAt<1000) return; _wakeAt=Date.now();
+  if(gone>10000){ NET.forEach(c=>{ try{ c.abort(); }catch(e){} }); _listP=null; S.snapAt=0; setChecking(true);
+    if(gone>60000 && S.arrange) arrangeOn(false);                       /* 배치 편집을 켜 둔 채 나갔으면 마침 (켜져 있으면 새 내용을 안 받음) */
+    if(S.drawnDay!==ymdNow() && S.data) safeRender(); }                  /* 날짜가 바뀌었으면 '오늘'부터 새로 */
+  setTimeout(()=>refresh(true),30); }
+document.addEventListener("visibilitychange",()=>{ if(document.hidden){ _hidAt=Date.now(); return; } wake(_hidAt?Date.now()-_hidAt:0); });
+window.addEventListener("pageshow",e=>{ if(e.persisted) wake(60001); });
+window.addEventListener("online",()=>wake(10001));
 (function loop(){ setTimeout(()=>{ if(!document.hidden && signedIn()) refresh(false); loop(); }, Date.now()<_burstUntil ? 2000 : 5000); })();   // 5초마다 (방금 바뀌었으면 2초)
 setInterval(()=>{ if(S.tok && Date.now()>S.exp){ S.tok=null; if(S.rt) ensureTok().then(ok=>{ if(!ok) needLogin(); }).catch(()=>{}); else needLogin(); } }, 30000);   // 로그인 유지면 조용히 새로 받음
 const saveNow=()=>{ const a=document.activeElement; if(a && /^(INPUT|TEXTAREA)$/.test(a.tagName)) a.blur();   /* 쓰던 메모도 저장 목록에 */
